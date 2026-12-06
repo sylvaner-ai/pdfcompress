@@ -1,11 +1,11 @@
 import Foundation
 
-/// Mode ligne de commande, utilisé par l'Action rapide du Finder (script shell dans Raccourcis),
-/// indépendant de la communication entre Raccourcis et l'application :
+/// Mode ligne de commande, utilisé par l'Action rapide du Finder (script shell dans Raccourcis) :
 ///
 ///     "/Applications/PDF Compress.app/Contents/MacOS/PDF Compress" --compress fichier.pdf dossier…
 ///
-/// Une ligne par fichier, puis une dernière ligne de résumé ; code de sortie 1 si un fichier a échoué.
+/// Sur la sortie standard : une ligne par fichier traité, puis une dernière ligne de résumé.
+/// Sur la sortie d'erreur : une ligne par échec, avec sa cause. Code de sortie 1 si un fichier a échoué.
 enum CommandLineMode {
     static func run(_ paths: [String]) -> Int32 {
         let settings = CompressionSettings.load()
@@ -28,7 +28,7 @@ enum CommandLineMode {
                 }
             } catch {
                 failures += 1
-                print("\(url.lastPathComponent) : \(error.localizedDescription)")
+                FileHandle.standardError.write(Data("\(url.lastPathComponent) : \(error.localizedDescription)\n".utf8))
             }
         }
 

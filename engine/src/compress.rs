@@ -1,9 +1,16 @@
 use crate::gs;
 use crate::settings::Settings;
+use std::collections::HashSet;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime};
+
+/// Gain minimal (en %) pour remplacer l'original. En dessous, le fichier est considéré
+/// comme déjà optimisé : on évite de ré-encoder ses images pour un gain négligeable.
+const MIN_GAIN_PERCENT: u64 = 5;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
@@ -102,49 +109,120 @@ pub(crate) fn is_pdf(path: &Path) -> bool {
 }
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
+const TEMP_PREFIX: &str = ".pdfcompress-";
+const TEMP_SUFFIX: &str = ".tmp";
 
+/// Nom court et de longueur fixe : un nom d'origine très long ne fait pas échouer l'écriture.
 fn temp_path_for(path: &Path) -> PathBuf {
-    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    path.with_file_name(format!(".{stem}.pdfcompress-{}-{n}.tmp", std::process::id()))
+    path.with_file_name(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
 }
 
-/// Compresse le fichier et remplace l'original uniquement si le résultat est plus léger.
-/// Le résultat est d'abord écrit dans un fichier temporaire du même dossier, puis
-/// substitué par un renommage atomique : l'original n'est jamais laissé à moitié écrit.
+/// Supprime les fichiers temporaires laissés par une compression interrompue (plantage,
+/// arrêt forcé). Seuls ceux de plus d'une heure sont visés, pour ne pas gêner une
+/// compression en cours ; chaque dossier n'est examiné qu'une fois par lancement.
+fn remove_stale_temp_files(dir: &Path) {
+    static SWEPT: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+    let mut swept = SWEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if !swept.get_or_insert_with(HashSet::new).insert(dir.to_path_buf()) {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else { return };
+    let limit = SystemTime::now() - Duration::from_secs(3600);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(TEMP_PREFIX) || !name.ends_with(TEMP_SUFFIX) {
+            continue;
+        }
+        let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| t < limit);
+        if old {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Recopie sur le fichier compressé ce que le renommage ferait perdre : attributs étendus
+/// (étiquettes et commentaires du Finder…), ACL, permissions et date de création.
+/// Au mieux : un échec ici n'empêche pas la compression.
+fn copy_metadata(from: &Path, to: &Path, meta: &fs::Metadata) {
+    let _ = fs::set_permissions(to, meta.permissions());
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        use std::os::macos::fs::FileTimesExt;
+        use std::os::unix::ffi::OsStrExt;
+        extern "C" {
+            fn copyfile(from: *const c_char, to: *const c_char, state: *mut c_void, flags: u32) -> c_int;
+        }
+        const COPYFILE_ACL: u32 = 1 << 0;
+        const COPYFILE_XATTR: u32 = 1 << 2;
+        if let (Ok(f), Ok(t)) = (CString::new(from.as_os_str().as_bytes()), CString::new(to.as_os_str().as_bytes())) {
+            unsafe { copyfile(f.as_ptr(), t.as_ptr(), std::ptr::null_mut(), COPYFILE_ACL | COPYFILE_XATTR) };
+        }
+        if let (Ok(created), Ok(file)) = (meta.created(), fs::File::options().write(true).open(to)) {
+            let _ = file.set_times(fs::FileTimes::new().set_created(created));
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = from;
+}
+
+/// Dernière ligne utile des messages de Ghostscript, pour préciser une erreur.
+fn last_line(log: &str) -> Option<String> {
+    let line = log.lines().map(str::trim).rfind(|l| !l.is_empty())?;
+    Some(line.chars().take(200).collect())
+}
+
+/// Compresse le fichier et remplace l'original uniquement si le résultat est nettement
+/// plus léger (`MIN_GAIN_PERCENT`). Le résultat est d'abord écrit dans un fichier temporaire
+/// du même dossier, puis substitué par un renommage atomique : l'original n'est jamais
+/// laissé à moitié écrit. Un lien symbolique est suivi : c'est sa cible qui est compressée.
 pub fn compress_in_place(path: &Path, settings: &Settings, resource_dir: Option<&Path>) -> Result<Outcome, Error> {
+    let path = &fs::canonicalize(path).map_err(|e| err(ErrorKind::Io, format!("Fichier inaccessible : {e}")))?;
     let meta = fs::metadata(path).map_err(|e| err(ErrorKind::Io, format!("Fichier inaccessible : {e}")))?;
     if !meta.is_file() || !is_pdf(path) {
         return Err(err(ErrorKind::NotPdf, "Ce fichier n'est pas un PDF."));
     }
     let original_size = meta.len();
+    if let Some(dir) = path.parent() {
+        remove_stale_temp_files(dir);
+    }
     let tmp = temp_path_for(path);
+    // Création préalable : un dossier en lecture seule est signalé comme tel, et non comme
+    // un PDF endommagé.
+    fs::File::create(&tmp).map_err(|e| err(ErrorKind::Io, format!("Écriture impossible dans le dossier : {e}")))?;
 
     let result = (|| {
         // Sur un PDF chiffré ou illisible, Ghostscript peut réussir en produisant un PDF
         // sans page : ses messages sont donc vérifiés même en cas de succès.
         let (ok, log) = match gs::run(&gs_args(settings, path, &tmp, resource_dir)) {
-            Ok(log) => (true, log.to_lowercase()),
-            Err(log) => (false, log.to_lowercase()),
+            Ok(log) => (true, log),
+            Err(log) => (false, log),
         };
-        if log.contains("password") {
+        let lower = log.to_lowercase();
+        if lower.contains("password") {
             return Err(err(ErrorKind::Password, "PDF protégé par mot de passe."));
         }
-        if !ok || log.contains("no pages will be processed") {
-            return Err(err(ErrorKind::Failed, "Échec de la compression (PDF peut-être endommagé)."));
+        if !ok || lower.contains("no pages will be processed") {
+            let mut message = "Échec de la compression (PDF peut-être endommagé).".to_string();
+            if let Some(detail) = last_line(&log) {
+                message.push_str(&format!(" Détail : {detail}"));
+            }
+            return Err(err(ErrorKind::Failed, message));
         }
         let new_size = fs::metadata(&tmp).map_err(|e| err(ErrorKind::Io, e.to_string()))?.len();
         if new_size == 0 || !is_pdf(&tmp) {
             return Err(err(ErrorKind::Failed, "Ghostscript a produit un fichier invalide."));
         }
-        if new_size >= original_size {
+        if new_size * 100 > original_size * (100 - MIN_GAIN_PERCENT) {
             return Ok(Outcome {
                 original_size,
                 new_size: original_size,
                 replaced: false,
             });
         }
-        fs::set_permissions(&tmp, meta.permissions()).map_err(|e| err(ErrorKind::Io, e.to_string()))?;
+        copy_metadata(path, &tmp, &meta);
         fs::rename(&tmp, path).map_err(|e| err(ErrorKind::Io, format!("Remplacement impossible : {e}")))?;
         Ok(Outcome {
             original_size,
@@ -160,6 +238,104 @@ pub fn compress_in_place(path: &Path, settings: &Settings, resource_dir: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PDF de test (image non compressée, donc très allégeable) dans un dossier neuf.
+    fn sample_pdf(dir_name: &str, file_name: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("{dir_name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pdf = dir.join(file_name);
+        let ps = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.ps");
+        gs::run(&[
+            "-sDEVICE=pdfwrite".into(),
+            "-dNOPAUSE".into(),
+            "-dBATCH".into(),
+            "-dQUIET".into(),
+            "-dAutoFilterColorImages=false".into(),
+            "-dColorImageFilter=/FlateEncode".into(),
+            format!("-sOutputFile={}", pdf.display()),
+            ps.display().to_string(),
+        ])
+        .unwrap();
+        (dir, pdf)
+    }
+
+    #[test]
+    fn follows_symlink_and_keeps_it() {
+        let (dir, pdf) = sample_pdf("pdfcompress-link", "cible.pdf");
+        let link = dir.join("lien.pdf");
+        std::os::unix::fs::symlink(&pdf, &link).unwrap();
+        let before = fs::metadata(&pdf).unwrap().len();
+        let outcome = compress_in_place(&link, &Settings::default(), None).unwrap();
+        assert!(outcome.replaced);
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(fs::metadata(&pdf).unwrap().len() < before);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn handles_very_long_file_names() {
+        let name = format!("{}.pdf", "n".repeat(240));
+        let (dir, pdf) = sample_pdf("pdfcompress-long", &name);
+        assert!(compress_in_place(&pdf, &Settings::default(), None).unwrap().replaced);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removes_stale_temp_files_only() {
+        let (dir, pdf) = sample_pdf("pdfcompress-stale", "doc.pdf");
+        let stale = dir.join(".pdfcompress-1-0.tmp");
+        let recent = dir.join(".pdfcompress-2-0.tmp");
+        fs::write(&stale, b"x").unwrap();
+        fs::write(&recent, b"x").unwrap();
+        let old = SystemTime::now() - Duration::from_secs(2 * 3600);
+        fs::File::options().write(true).open(&stale).unwrap().set_modified(old).unwrap();
+        compress_in_place(&pdf, &Settings::default(), None).unwrap();
+        assert!(!stale.exists());
+        assert!(recent.exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reports_read_only_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, pdf) = sample_pdf("pdfcompress-ro", "doc.pdf");
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // L'administrateur (root) écrit malgré les permissions : rien à vérifier alors.
+        if fs::File::create(dir.join("essai")).is_err() {
+            let e = compress_in_place(&pdf, &Settings::default(), None).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Io);
+            assert!(e.message.contains("dossier"), "{}", e.message);
+        }
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn keeps_finder_metadata() {
+        use std::ffi::{c_char, c_int, c_void, CString};
+        use std::os::macos::fs::MetadataExt;
+        use std::os::unix::ffi::OsStrExt;
+        extern "C" {
+            fn setxattr(path: *const c_char, name: *const c_char, value: *const c_void, size: usize, position: u32, options: c_int) -> c_int;
+            fn getxattr(path: *const c_char, name: *const c_char, value: *mut c_void, size: usize, position: u32, options: c_int) -> isize;
+        }
+        let (dir, pdf) = sample_pdf("pdfcompress-meta", "étiqueté.pdf");
+        let c_path = CString::new(pdf.as_os_str().as_bytes()).unwrap();
+        let name = CString::new("com.apple.metadata:kMDItemFinderComment").unwrap();
+        let value = b"commentaire";
+        assert_eq!(unsafe { setxattr(c_path.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) }, 0);
+        let created = fs::metadata(&pdf).unwrap().st_birthtime();
+        std::thread::sleep(Duration::from_millis(1100));
+
+        assert!(compress_in_place(&pdf, &Settings::default(), None).unwrap().replaced);
+        let mut buf = [0u8; 64];
+        let n = unsafe { getxattr(c_path.as_ptr(), name.as_ptr(), buf.as_mut_ptr().cast(), buf.len(), 0, 0) };
+        assert_eq!(&buf[..n.max(0) as usize], value);
+        assert_eq!(fs::metadata(&pdf).unwrap().st_birthtime(), created);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn qfactor_follows_libjpeg_scale() {
@@ -200,9 +376,12 @@ mod tests {
         assert!(outcome.new_size < before / 2, "{} -> {}", before, outcome.new_size);
         assert!(is_pdf(&pdf));
 
-        // Un second passage ne doit pas dégrader ni grossir le fichier.
+        // Un second passage ne gagne presque rien : le fichier doit rester intact,
+        // sans nouveau ré-encodage de ses images.
+        let content = fs::read(&pdf).unwrap();
         let again = compress_in_place(&pdf, &Settings::default(), None).unwrap();
-        assert!(again.new_size <= outcome.new_size);
+        assert!(!again.replaced);
+        assert_eq!(fs::read(&pdf).unwrap(), content);
 
         // Aucun fichier temporaire ne doit subsister.
         let leftovers: Vec<_> = fs::read_dir(&dir)

@@ -1,9 +1,9 @@
 # PDF Compress
 
-Petite application macOS pour compresser des fichiers PDF par glisser-déposer, et depuis Raccourcis ou le Finder.
+Petite application macOS pour compresser des fichiers PDF par glisser-déposer, ou depuis le Finder avec une Action rapide.
 
 - Déposez un ou plusieurs PDF (ou des dossiers) dans la fenêtre ou sur l'icône de l'application : ils sont compressés **sur place**, sans copie ni question.
-- L'original n'est remplacé que si le résultat est plus léger ; le remplacement passe par un fichier temporaire et un renommage atomique, l'original n'est donc jamais laissé à moitié écrit. Un PDF protégé par mot de passe est laissé intact.
+- L'original n'est remplacé que si le résultat est au moins 5 % plus léger, ce qui évite de ré-encoder ses images pour un gain négligeable. Le remplacement passe par un fichier temporaire et un renommage atomique, l'original n'est donc jamais laissé à moitié écrit. Les étiquettes, commentaires et date de création du Finder sont conservés ; un alias symbolique reste un alias. Un PDF protégé par mot de passe est laissé intact.
 - Niveau par défaut **Équilibré** (images à 150 dpi, qualité JPEG 70). Les préférences (⌘,) proposent Forte, Légère ou des réglages personnalisés.
 - Une Action rapide du Finder compresse les PDF sélectionnés sans ouvrir la fenêtre, avec les mêmes réglages.
 
@@ -18,17 +18,15 @@ L'application cible les Mac à puce Apple sous macOS 14 ou plus récent. Elle es
 
 ## Action rapide du Finder
 
-Méthode recommandée, qui fonctionne sans signature Apple :
+Elle fonctionne sans signature Apple :
 
 1. Ouvrez l'app **Raccourcis** et créez un raccourci nommé par exemple « Compresser avec PDF Compress ».
 2. Dans son panneau d'informations (ⓘ), cochez **Utiliser comme action rapide** et **Finder**, et réglez l'entrée reçue sur **Fichiers PDF** et **Dossiers**.
 3. Ajoutez l'action **Exécuter un script shell**, choisissez **Transmettre l'entrée : comme arguments**, et collez le contenu de [scripts/action-rapide.sh](scripts/action-rapide.sh).
-4. Dans le Finder, sélectionnez des PDF ou des dossiers, puis clic droit → **Actions rapides** → votre raccourci. Un message « Compression terminée » résume le gain.
+4. Dans le Finder, sélectionnez des PDF ou des dossiers, puis clic droit → **Actions rapides** → votre raccourci. Un message « Compression terminée » résume le gain et indique la cause de chaque échec.
 
 Le script appelle le mode ligne de commande de l'application, utilisable aussi dans le Terminal :
 `"/Applications/PDF Compress.app/Contents/MacOS/PDF Compress" --compress fichier.pdf dossier…`
-
-L'action **Compresser des PDF** est aussi proposée directement dans Raccourcis (App Intents). Si Raccourcis indique ne pas pouvoir communiquer avec l'app, utilisez la méthode ci-dessus.
 
 ## Développer
 
@@ -54,6 +52,6 @@ scripts/package.sh "$APP" PDF-Compress.dmg
 ## Organisation
 
 - `engine/` : moteur Rust (bibliothèque statique) et son interface C `include/pdfcompress.h`.
-- `app/` : application SwiftUI, action App Intents et projet XcodeGen (`project.yml`).
+- `app/` : application SwiftUI, mode ligne de commande et projet XcodeGen (`project.yml`).
 - `scripts/` : compilation du moteur, intégration de Ghostscript, signature et notarisation.
 - `docs/signature.md` : configuration de la signature Developer ID.

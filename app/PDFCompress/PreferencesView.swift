@@ -2,8 +2,8 @@ import SwiftUI
 
 struct PreferencesView: View {
     @AppStorage(CompressionSettings.presetKey) private var preset = Preset.balanced.rawValue
-    @AppStorage(CompressionSettings.imageDPIKey) private var imageDPI = 150
-    @AppStorage(CompressionSettings.jpegQualityKey) private var jpegQuality = 70
+    @AppStorage(CompressionSettings.imageDPIKey) private var imageDPI = CompressionSettings.defaultImageDPI
+    @AppStorage(CompressionSettings.jpegQualityKey) private var jpegQuality = CompressionSettings.defaultJPEGQuality
 
     private var settings: CompressionSettings {
         CompressionSettings(preset: Preset(rawValue: preset) ?? .balanced, imageDPI: imageDPI, jpegQuality: jpegQuality)
@@ -36,7 +36,7 @@ struct PreferencesView: View {
                 }
             }
 
-            Text("Un fichier n'est remplacé que si le résultat est plus léger.")
+            Text("Un fichier n'est remplacé que si le résultat est au moins 5 % plus léger.")
                 .font(.callout)
                 .foregroundStyle(.secondary)
             Text("Ghostscript \(Engine.version ?? "indisponible")")

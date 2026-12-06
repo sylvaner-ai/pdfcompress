@@ -30,11 +30,11 @@ typedef struct {
     int32_t status;         // PCStatus
     uint64_t original_size;
     uint64_t new_size;
-    bool replaced;          // faux si le résultat n'était pas plus léger
+    bool replaced;          // faux si le gain était inférieur à 5 %
     char *message;          // erreur en UTF-8, à libérer avec pc_string_free
 } PCOutcome;
 
-// Compresse le PDF sur place ; l'original n'est remplacé que si le résultat est plus léger.
+// Compresse le PDF sur place ; l'original n'est remplacé que si le résultat est au moins 5 % plus léger.
 // resource_dir : ressources du Ghostscript embarqué (Contents/Resources/gs), ou NULL.
 // Les appels sont sérialisés par le moteur : appeler hors du fil principal.
 PCOutcome pc_compress_in_place(const char *path, PCSettings settings, const char *resource_dir);
