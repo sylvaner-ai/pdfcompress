@@ -20,15 +20,19 @@ enum Preset: Int, CaseIterable, Identifiable, Sendable {
 }
 
 /// Réglages de compression, mémorisés dans les préférences de l'application.
-/// L'application et les actions Raccourcis lisent les mêmes valeurs.
+/// La fenêtre et le mode ligne de commande (Action rapide) lisent les mêmes valeurs.
 struct CompressionSettings: Sendable {
     static let presetKey = "preset"
     static let imageDPIKey = "imageDpi"
     static let jpegQualityKey = "jpegQuality"
 
+    /// Valeurs par défaut du mode personnalisé.
+    static let defaultImageDPI = 150
+    static let defaultJPEGQuality = 70
+
     var preset: Preset = .balanced
-    var imageDPI = 150
-    var jpegQuality = 70
+    var imageDPI = defaultImageDPI
+    var jpegQuality = defaultJPEGQuality
 
     static func load(from defaults: UserDefaults = .standard) -> CompressionSettings {
         var s = CompressionSettings()
@@ -52,7 +56,6 @@ struct CompressionSettings: Sendable {
 }
 
 struct CompressionOutcome: Sendable {
-    let url: URL
     let originalSize: Int64
     let newSize: Int64
     /// Faux lorsque le fichier était déjà optimisé : l'original est alors laissé intact.
@@ -94,7 +97,7 @@ enum Engine {
         if out.status != 0 {
             throw CompressionError(message: "Échec de la compression.")
         }
-        return CompressionOutcome(url: url, originalSize: Int64(out.original_size), newSize: Int64(out.new_size), replaced: out.replaced)
+        return CompressionOutcome(originalSize: Int64(out.original_size), newSize: Int64(out.new_size), replaced: out.replaced)
     }
 
     /// Développe les éléments déposés : fichiers PDF et dossiers (parcourus récursivement,

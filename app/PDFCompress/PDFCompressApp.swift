@@ -1,13 +1,8 @@
-import AppIntents
 import SwiftUI
 
 struct PDFCompressApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = CompressionModel.shared
-
-    init() {
-        PDFCompressShortcuts.updateAppShortcutParameters()
-    }
 
     var body: some Scene {
         Window("PDF Compress", id: "main") {

@@ -26,7 +26,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: fr.sylvainrobert.pdfcompress
         INFOPLIST_FILE: PDFCompress/Info.plist
         CODE_SIGN_ENTITLEMENTS: PDFCompress/PDFCompress.entitlements
-        # Le Hardened Runtime est appliqué à la signature Developer ID (scripts/sign-and-notarize.sh).
+        # Le Hardened Runtime n'est appliqué qu'à la signature Developer ID (scripts/package.sh).
         ENABLE_HARDENED_RUNTIME: NO
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         ARCHS: arm64
@@ -37,7 +37,7 @@ targets:
         GS_LIB_DIR: /opt/homebrew/lib
         LIBRARY_SEARCH_PATHS: $(PROJECT_DIR)/../engine/target/aarch64-apple-darwin/release $(GS_LIB_DIR)
         OTHER_LDFLAGS: -lpdfcompress_engine -lgs
-        # En développement, l'application signe localement ; la version distribuée est
-        # signée Developer ID par scripts/sign-and-notarize.sh.
+        # Signature ad hoc ; scripts/package.sh la remplace par une signature Developer ID
+        # lorsque les secrets décrits dans docs/signature.md sont configurés.
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGN_STYLE: Manual

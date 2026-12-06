@@ -23,33 +23,45 @@ final class CompressionModel: ObservableObject {
             case .done, .failed: true
             }
         }
+
+        var outcome: CompressionOutcome? {
+            if case .done(let o) = state { o } else { nil }
+        }
     }
 
     @Published private(set) var items: [Item] = []
-    @Published private(set) var totalBefore: Int64 = 0
-    @Published private(set) var totalAfter: Int64 = 0
+
+    /// Tailles cumulées des fichiers traités affichés dans la liste.
+    var totalBefore: Int64 { items.compactMap(\.outcome).reduce(0) { $0 + $1.originalSize } }
+    var totalAfter: Int64 { items.compactMap(\.outcome).reduce(0) { $0 + $1.newSize } }
 
     private var queue: [UUID] = []
     private var isRunning = false
 
     /// Ajoute des fichiers ou dossiers déposés ; la compression démarre aussitôt.
+    /// Les dossiers sont parcourus hors du fil principal, pour ne pas figer la fenêtre.
     func add(_ urls: [URL]) {
-        for url in Engine.collectPDFs(from: urls) {
+        Task {
+            let found = await Task.detached(priority: .userInitiated) { Engine.collectPDFs(from: urls) }.value
+            enqueue(found)
+        }
+    }
+
+    private func enqueue(_ urls: [URL]) {
+        // Un fichier déjà en attente ou en cours n'est pas ajouté une seconde fois.
+        var waiting = Set(items.filter { !$0.isFinished }.map(\.url.standardizedFileURL.path))
+        for url in urls where waiting.insert(url.standardizedFileURL.path).inserted {
             let item = Item(url: url)
             items.insert(item, at: 0)
             queue.append(item.id)
         }
-        guard !isRunning else { return }
+        guard !isRunning, !queue.isEmpty else { return }
         isRunning = true
         Task { await drain() }
     }
 
     func clear() {
         items.removeAll(where: \.isFinished)
-        if items.isEmpty {
-            totalBefore = 0
-            totalAfter = 0
-        }
     }
 
     // Le moteur traite un fichier à la fois : la file est vidée dans l'ordre.
@@ -60,8 +72,6 @@ final class CompressionModel: ObservableObject {
             setState(.running, for: id)
             do {
                 let outcome = try await Engine.compressInBackground(url, settings: .load())
-                totalBefore += outcome.originalSize
-                totalAfter += outcome.newSize
                 setState(.done(outcome), for: id)
             } catch {
                 setState(.failed(error.localizedDescription), for: id)
