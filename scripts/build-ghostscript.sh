@@ -37,8 +37,10 @@ rm -rf expat freetype jbig2dec jpeg lcms2mt leptonica libpng openjpeg tesseract 
 BREW="$(brew --prefix)"
 for dep in fontconfig freetype jbig2dec jpeg-turbo libpng little-cms2 openjpeg; do
   P="$(brew --prefix "$dep")"
-  export CPPFLAGS="${CPPFLAGS:-} -I$P/include"
-  export LDFLAGS="${LDFLAGS:-} -L$P/lib"
+  # CPATH/LIBRARY_PATH plutôt que CPPFLAGS/LDFLAGS : ils valent aussi pour les outils
+  # auxiliaires compilés pendant le build (soobj/aux), qui ignorent CPPFLAGS.
+  export CPATH="${CPATH:+$CPATH:}$P/include"
+  export LIBRARY_PATH="${LIBRARY_PATH:+$LIBRARY_PATH:}$P/lib"
   export PKG_CONFIG_PATH="${PKG_CONFIG_PATH:-}:$P/lib/pkgconfig"
 done
 export PATH="$BREW/bin:$PATH"
