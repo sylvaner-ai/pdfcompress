@@ -41,7 +41,19 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
-      - run: brew install ghostscript dylibbundler xcodegen
+      - run: brew install ghostscript dylibbundler xcodegen pkgconf
+      - name: Versions des bibliothèques liées à Ghostscript
+        id: gs-deps
+        run: echo "hash=$(brew list --versions fontconfig freetype jbig2dec jpeg-turbo libpng little-cms2 openjpeg | shasum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+      - name: Cache de Ghostscript compilé
+        id: gs-cache
+        uses: actions/cache@v6
+        with:
+          path: gs-dist
+          key: gs-${{ runner.os }}-${{ hashFiles('scripts/build-ghostscript.sh') }}-${{ steps.gs-deps.outputs.hash }}
+      - name: Compiler Ghostscript (sans OCR, ressources intégrées)
+        if: steps.gs-cache.outputs.cache-hit != 'true'
+        run: scripts/build-ghostscript.sh gs-dist
       - name: Tests du moteur sur macOS
         run: cargo test --manifest-path engine/Cargo.toml
       - name: Générer le projet Xcode
@@ -50,11 +62,13 @@ jobs:
       - name: Construire l'application
         run: |
           xcodebuild -project app/PDFCompress.xcodeproj -scheme PDFCompress -configuration Release \
-            -derivedDataPath app/build GS_LIB_DIR="$(brew --prefix)/lib" build
+            -derivedDataPath app/build GS_LIB_DIR="$PWD/gs-dist/lib" build
       - name: Embarquer Ghostscript
         run: scripts/bundle-ghostscript.sh "$APP"
       - name: Vérifier la compression avec le Ghostscript embarqué (sans Homebrew)
         run: scripts/check-bundle.sh "$APP"
+      - name: Comparer les PDF produits avec le Ghostscript de Homebrew
+        run: scripts/compare-ghostscript.sh "$APP"
       - name: Signer, notariser et créer le .dmg
         env:
           MACOS_CERTIFICATE_P12: ${{ secrets.MACOS_CERTIFICATE_P12 }}
@@ -63,7 +77,9 @@ jobs:
           APPSTORE_API_KEY_ID: ${{ secrets.APPSTORE_API_KEY_ID }}
           APPSTORE_API_ISSUER_ID: ${{ secrets.APPSTORE_API_ISSUER_ID }}
           APPSTORE_API_KEY_P8: ${{ secrets.APPSTORE_API_KEY_P8 }}
-        run: scripts/package.sh "$APP" "PDF-Compress.dmg"
+        run: |
+          scripts/package.sh "$APP" "PDF-Compress.dmg"
+          echo "::notice::Application : $(du -sk "$APP" | cut -f1) Ko ; .dmg : $(du -sk PDF-Compress.dmg | cut -f1) Ko ; $(ls "$APP/Contents/Frameworks" | wc -l | tr -d ' ') bibliothèques"
       - uses: actions/upload-artifact@v7
         with:
           name: PDF-Compress-macOS

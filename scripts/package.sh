@@ -15,12 +15,13 @@ ENTITLEMENTS="$ROOT/app/PDFCompress/PDFCompress.entitlements"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
+# .dmg compressé en LZMA (ULMO, lisible depuis macOS 10.15) : nettement plus léger que zlib (UDZO).
 make_dmg() {
   mkdir -p "$WORK/dmg"
   cp -R "$APP" "$WORK/dmg/"
   ln -s /Applications "$WORK/dmg/Applications"
   rm -f "$DMG"
-  hdiutil create -volname "PDF Compress" -srcfolder "$WORK/dmg" -ov -format UDZO "$DMG"
+  hdiutil create -volname "PDF Compress" -srcfolder "$WORK/dmg" -ov -format ULMO "$DMG"
 }
 
 if [ -z "${MACOS_CERTIFICATE_P12:-}" ]; then
