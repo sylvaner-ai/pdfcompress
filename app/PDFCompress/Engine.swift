@@ -69,7 +69,8 @@ struct CompressionError: LocalizedError {
 
 /// Accès au moteur Rust.
 enum Engine {
-    /// Ressources du Ghostscript embarqué (absentes en développement : libgs utilise alors les siennes).
+    /// Ressources de Ghostscript sur disque : présentes seulement avec la libgs de Homebrew.
+/// La libgs de l'application publiée (scripts/build-ghostscript.sh) les intègre.
     private static let resourceDirectory: String? = {
         guard let dir = Bundle.main.resourceURL?.appendingPathComponent("gs", isDirectory: true),
               FileManager.default.fileExists(atPath: dir.path) else { return nil }

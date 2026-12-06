@@ -30,7 +30,7 @@ Le script appelle le mode ligne de commande de l'application, utilisable aussi d
 
 ## Développer
 
-Prérequis : Xcode 16 ou plus récent, Rust, `brew install ghostscript xcodegen dylibbundler`.
+Prérequis : Xcode 16 ou plus récent, Rust, `brew install ghostscript xcodegen dylibbundler pkgconf`.
 
 ```sh
 cd engine && cargo test          # tests du moteur (Ghostscript requis)
@@ -39,15 +39,20 @@ cd app && xcodegen && open PDFCompress.xcodeproj
 
 Xcode compile le moteur Rust avant l'application (`scripts/build-engine.sh`). En développement, l'application utilise la libgs de Homebrew.
 
-Construire une version autonome :
+Construire une version autonome (comme la CI) :
 
 ```sh
-xcodebuild -project app/PDFCompress.xcodeproj -scheme PDFCompress -configuration Release -derivedDataPath app/build build
+scripts/build-ghostscript.sh gs-dist   # libgs allégée : sans OCR, ressources intégrées (~5 min)
+xcodebuild -project app/PDFCompress.xcodeproj -scheme PDFCompress -configuration Release -derivedDataPath app/build GS_LIB_DIR="$PWD/gs-dist/lib" build
 APP="app/build/Build/Products/Release/PDF Compress.app"
-scripts/bundle-ghostscript.sh "$APP"   # embarque libgs et ses ressources
+scripts/bundle-ghostscript.sh "$APP"   # embarque libgs et ses dépendances, retire les symboles
 scripts/check-bundle.sh "$APP"         # vérifie la compression sans Homebrew
+scripts/compare-ghostscript.sh "$APP"  # PDF identiques à ceux du Ghostscript de Homebrew
 scripts/package.sh "$APP" PDF-Compress.dmg
 ```
+
+La version de Ghostscript est fixée dans `scripts/build-ghostscript.sh` : la mettre à jour quand Homebrew
+en publie une nouvelle (la comparaison échoue tant que les deux versions diffèrent).
 
 ## Organisation
 
