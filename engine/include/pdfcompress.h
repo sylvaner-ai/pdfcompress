@@ -39,6 +39,14 @@ typedef struct {
 // Les appels sont sérialisés par le moteur : appeler hors du fil principal.
 PCOutcome pc_compress_in_place(const char *path, PCSettings settings, const char *resource_dir);
 
+// Avancement : page en cours (à partir de 1) et nombre total de pages (0 tant qu'il est inconnu).
+typedef void (*PCProgressFn)(void *context, uint32_t page, uint32_t total);
+
+// Comme pc_compress_in_place, en appelant progress(context, page, total) à chaque page,
+// sur le fil appelant. progress peut être NULL.
+PCOutcome pc_compress_in_place_with_progress(const char *path, PCSettings settings, const char *resource_dir,
+                                             PCProgressFn progress, void *context);
+
 // Résolution et qualité JPEG réellement appliquées pour ces réglages.
 void pc_effective_settings(PCSettings settings, uint32_t *image_dpi, uint32_t *jpeg_quality);
 

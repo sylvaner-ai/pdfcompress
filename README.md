@@ -2,9 +2,10 @@
 
 Petite application macOS pour compresser des fichiers PDF par glisser-déposer, ou depuis le Finder avec une Action rapide.
 
-- Déposez un ou plusieurs PDF (ou des dossiers) dans la fenêtre ou sur l'icône de l'application : ils sont compressés **sur place**, sans copie ni question.
-- L'original n'est remplacé que si le résultat est au moins 5 % plus léger, ce qui évite de ré-encoder ses images pour un gain négligeable. Le remplacement passe par un fichier temporaire et un renommage atomique, l'original n'est donc jamais laissé à moitié écrit. Les étiquettes, commentaires et date de création du Finder sont conservés ; un alias symbolique reste un alias. Un PDF protégé par mot de passe est laissé intact.
-- Niveau par défaut **Équilibré** (images à 150 dpi, qualité JPEG 70). Les préférences (⌘,) proposent Forte, Légère ou des réglages personnalisés.
+- Déposez un ou plusieurs PDF (ou des dossiers) dans la fenêtre ou sur l'icône de l'application, ou choisissez-les avec **Fichier > Ouvrir…** (⌘O) : ils sont compressés **sur place**, sans copie ni question.
+- L'avancement s'affiche page par page ; **Annuler** (ou Échap) arrête tout aussitôt, sans toucher aux originaux. Chaque fichier est traité dans un processus séparé : un plantage de Ghostscript ne ferme pas l'application.
+- L'original n'est remplacé que si le résultat est au moins 5 % plus léger, ce qui évite de ré-encoder ses images pour un gain négligeable. Le remplacement passe par un fichier temporaire et un renommage atomique, l'original n'est donc jamais laissé à moitié écrit. Les étiquettes, commentaires et date de création du Finder sont conservés ; un alias symbolique reste un alias. Un PDF protégé par mot de passe est laissé intact. Le résultat est écrit physiquement sur le disque avant l'échange, et un fichier modifié pendant sa compression n'est pas remplacé.
+- Niveau par défaut **Équilibré** (images à 150 dpi, qualité JPEG 70). Les préférences (⌘,) proposent Forte, Légère ou des réglages personnalisés, ainsi que deux options : placer l'original dans la Corbeille, et afficher les fichiers dans le Finder après traitement.
 - Une Action rapide du Finder compresse les PDF sélectionnés sans ouvrir la fenêtre, avec les mêmes réglages.
 
 L'interface est en SwiftUI ; le moteur, en Rust, pilote [Ghostscript](https://www.ghostscript.com/) en tant que bibliothèque, embarquée dans l'application : rien à installer.

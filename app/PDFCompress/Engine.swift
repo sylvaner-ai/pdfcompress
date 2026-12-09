@@ -25,6 +25,8 @@ struct CompressionSettings: Sendable {
     static let presetKey = "preset"
     static let imageDPIKey = "imageDpi"
     static let jpegQualityKey = "jpegQuality"
+    static let trashOriginalKey = "trashOriginal"
+    static let revealInFinderKey = "revealInFinder"
 
     /// Valeurs par défaut du mode personnalisé.
     static let defaultImageDPI = 150
@@ -33,13 +35,34 @@ struct CompressionSettings: Sendable {
     var preset: Preset = .balanced
     var imageDPI = defaultImageDPI
     var jpegQuality = defaultJPEGQuality
+    /// Garde l'original dans la Corbeille (récupérable) lorsqu'il est remplacé.
+    var trashOriginal = false
 
     static func load(from defaults: UserDefaults = .standard) -> CompressionSettings {
         var s = CompressionSettings()
         if let raw = defaults.object(forKey: presetKey) as? Int, let p = Preset(rawValue: raw) { s.preset = p }
         if let dpi = defaults.object(forKey: imageDPIKey) as? Int { s.imageDPI = dpi }
         if let q = defaults.object(forKey: jpegQualityKey) as? Int { s.jpegQuality = q }
+        s.trashOriginal = defaults.bool(forKey: trashOriginalKey)
         return s
+    }
+
+    /// Réglages transmis au processus de compression (voir `WorkerMode`).
+    var arguments: [String] {
+        [String(preset.rawValue), String(imageDPI), String(jpegQuality), trashOriginal ? "1" : "0"]
+    }
+
+    init(preset: Preset = .balanced, imageDPI: Int = defaultImageDPI, jpegQuality: Int = defaultJPEGQuality, trashOriginal: Bool = false) {
+        self.preset = preset
+        self.imageDPI = imageDPI
+        self.jpegQuality = jpegQuality
+        self.trashOriginal = trashOriginal
+    }
+
+    init?(arguments: [String]) {
+        guard arguments.count == 4, let raw = Int(arguments[0]), let preset = Preset(rawValue: raw),
+              let dpi = Int(arguments[1]), let quality = Int(arguments[2]) else { return nil }
+        self.init(preset: preset, imageDPI: dpi, jpegQuality: quality, trashOriginal: arguments[3] == "1")
     }
 
     fileprivate var c: PCSettings {
@@ -55,7 +78,7 @@ struct CompressionSettings: Sendable {
     }
 }
 
-struct CompressionOutcome: Sendable {
+struct CompressionOutcome: Sendable, Equatable {
     let originalSize: Int64
     let newSize: Int64
     /// Faux lorsque le fichier était déjà optimisé : l'original est alors laissé intact.
@@ -70,7 +93,7 @@ struct CompressionError: LocalizedError {
 /// Accès au moteur Rust.
 enum Engine {
     /// Ressources de Ghostscript sur disque : présentes seulement avec la libgs de Homebrew.
-/// La libgs de l'application publiée (scripts/build-ghostscript.sh) les intègre.
+    /// La libgs de l'application publiée (scripts/build-ghostscript.sh) les intègre.
     private static let resourceDirectory: String? = {
         guard let dir = Bundle.main.resourceURL?.appendingPathComponent("gs", isDirectory: true),
               FileManager.default.fileExists(atPath: dir.path) else { return nil }
@@ -83,13 +106,41 @@ enum Engine {
         return String(cString: s)
     }()
 
+    /// Reçoit l'avancement du moteur : page en cours et nombre total de pages (0 si inconnu).
+    private final class ProgressBox {
+        let report: (Int, Int) -> Void
+        init(_ report: @escaping (Int, Int) -> Void) { self.report = report }
+    }
+
     /// Compresse le PDF sur place. Bloquant : à appeler hors du fil principal.
-    static func compress(_ url: URL, settings: CompressionSettings) throws -> CompressionOutcome {
-        let out = url.withUnsafeFileSystemRepresentation { path in
-            if let dir = resourceDirectory {
-                return dir.withCString { pc_compress_in_place(path, settings.c, $0) }
+    /// Avec `trashOriginal`, l'original remplacé est placé dans la Corbeille.
+    static func compress(_ url: URL, settings: CompressionSettings, progress: ((Int, Int) -> Void)? = nil) throws -> CompressionOutcome {
+        let backup = try settings.trashOriginal ? OriginalBackup(of: url) : nil
+        do {
+            let outcome = try compressOnly(url, settings: settings, progress: progress)
+            backup?.finish(originalReplaced: outcome.replaced)
+            return outcome
+        } catch {
+            backup?.finish(originalReplaced: false)
+            throw error
+        }
+    }
+
+    private static func compressOnly(_ url: URL, settings: CompressionSettings, progress: ((Int, Int) -> Void)?) throws -> CompressionOutcome {
+        let box = progress.map(ProgressBox.init)
+        let context = box.map { Unmanaged.passUnretained($0).toOpaque() }
+        let report: PCProgressFn = { context, page, total in
+            guard let context else { return }
+            Unmanaged<ProgressBox>.fromOpaque(context).takeUnretainedValue().report(Int(page), Int(total))
+        }
+        let callback: PCProgressFn? = box == nil ? nil : report
+        let out = withExtendedLifetime(box) {
+            url.withUnsafeFileSystemRepresentation { path in
+                if let dir = resourceDirectory {
+                    return dir.withCString { pc_compress_in_place_with_progress(path, settings.c, $0, callback, context) }
+                }
+                return pc_compress_in_place_with_progress(path, settings.c, nil, callback, context)
             }
-            return pc_compress_in_place(path, settings.c, nil)
         }
         if let message = out.message {
             defer { pc_string_free(message) }
@@ -124,12 +175,8 @@ enum Engine {
         return result
     }
 
-    /// Compresse hors du fil principal.
-    static func compressInBackground(_ url: URL, settings: CompressionSettings) async throws -> CompressionOutcome {
-        try await Task.detached(priority: .userInitiated) { try compress(url, settings: settings) }.value
-    }
 }
 
 extension Int64 {
-    var formattedFileSize: String { ByteCountFormatter.string(fromByteCount: self, countStyle: .file) }
+    var formattedFileSize: String { formatted(.byteCount(style: .file)) }
 }
