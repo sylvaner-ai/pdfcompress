@@ -73,7 +73,7 @@ fn gs_args(settings: &Settings, input: &Path, output: &Path, resource_dir: Optio
             "-dCompatibilityLevel=1.6",
             "-dNOPAUSE",
             "-dBATCH",
-            "-dQUIET",
+            // Sans -dQUIET : Ghostscript annonce chaque page, ce qui donne l'avancement.
             "-dSAFER",
             "-dPDFSETTINGS=/ebook",
             "-dDetectDuplicateImages=true",
@@ -168,6 +168,47 @@ fn copy_metadata(from: &Path, to: &Path, meta: &fs::Metadata) {
     let _ = from;
 }
 
+/// Avancement annoncé par Ghostscript : « Processing pages 1 through 12. » puis « Page 3 ».
+#[derive(Debug, Default)]
+struct PageProgress {
+    first: u32,
+    total: u32,
+}
+
+impl PageProgress {
+    /// Lit une ligne de Ghostscript ; renvoie la page en cours (à partir de 1) et le total
+    /// lorsque la ligne est une annonce d'avancement, `None` sinon.
+    fn read(&mut self, line: &str) -> Option<(u32, u32)> {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Processing pages ") {
+            let mut numbers = rest.trim_end_matches('.').split(" through ").map(|n| n.trim().parse::<u32>());
+            if let (Some(Ok(first)), Some(Ok(last))) = (numbers.next(), numbers.next()) {
+                self.first = first;
+                self.total = last.saturating_sub(first) + 1;
+                return Some((0, self.total));
+            }
+            return None;
+        }
+        let page: u32 = line.strip_prefix("Page ")?.parse().ok()?;
+        let current = page.saturating_sub(self.first.max(1)) + 1;
+        Some((current, self.total.max(current)))
+    }
+}
+
+/// Force l'écriture physique du fichier sur le disque (F_FULLFSYNC sur macOS) : après une
+/// coupure de courant, le remplaçant n'est jamais un fichier vide ou incomplet.
+fn flush_to_disk(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+/// Vrai si le fichier a changé (taille ou date de modification) depuis `before`.
+fn changed_since(path: &Path, before: &fs::Metadata) -> bool {
+    match fs::metadata(path) {
+        Ok(now) => now.len() != before.len() || now.modified().ok() != before.modified().ok(),
+        Err(_) => true,
+    }
+}
+
 /// Dernière ligne utile des messages de Ghostscript, pour préciser une erreur.
 fn last_line(log: &str) -> Option<String> {
     let line = log.lines().map(str::trim).rfind(|l| !l.is_empty())?;
@@ -177,8 +218,20 @@ fn last_line(log: &str) -> Option<String> {
 /// Compresse le fichier et remplace l'original uniquement si le résultat est nettement
 /// plus léger (`MIN_GAIN_PERCENT`). Le résultat est d'abord écrit dans un fichier temporaire
 /// du même dossier, puis substitué par un renommage atomique : l'original n'est jamais
-/// laissé à moitié écrit. Un lien symbolique est suivi : c'est sa cible qui est compressée.
+/// laissé à moitié écrit. Le remplaçant est écrit physiquement sur le disque avant l'échange,
+/// et l'original n'est pas remplacé s'il a changé pendant la compression. Un lien symbolique est suivi : c'est sa cible qui est compressée.
 pub fn compress_in_place(path: &Path, settings: &Settings, resource_dir: Option<&Path>) -> Result<Outcome, Error> {
+    compress_in_place_with_progress(path, settings, resource_dir, None)
+}
+
+/// Comme `compress_in_place`, en signalant l'avancement à `progress(page, total)`.
+/// `total` vaut 0 tant que Ghostscript n'a pas annoncé le nombre de pages.
+pub fn compress_in_place_with_progress(
+    path: &Path,
+    settings: &Settings,
+    resource_dir: Option<&Path>,
+    mut progress: Option<&mut dyn FnMut(u32, u32)>,
+) -> Result<Outcome, Error> {
     let path = &fs::canonicalize(path).map_err(|e| err(ErrorKind::Io, format!("Fichier inaccessible : {e}")))?;
     let meta = fs::metadata(path).map_err(|e| err(ErrorKind::Io, format!("Fichier inaccessible : {e}")))?;
     if !meta.is_file() || !is_pdf(path) {
@@ -196,7 +249,17 @@ pub fn compress_in_place(path: &Path, settings: &Settings, resource_dir: Option<
     let result = (|| {
         // Sur un PDF chiffré ou illisible, Ghostscript peut réussir en produisant un PDF
         // sans page : ses messages sont donc vérifiés même en cas de succès.
-        let (ok, log) = match gs::run(&gs_args(settings, path, &tmp, resource_dir)) {
+        let mut pages = PageProgress::default();
+        let mut on_line = |line: &str| match pages.read(line) {
+            Some((page, total)) => {
+                if let Some(report) = progress.as_mut() {
+                    report(page, total);
+                }
+                true
+            }
+            None => false,
+        };
+        let (ok, log) = match gs::run_with_lines(&gs_args(settings, path, &tmp, resource_dir), Some(&mut on_line)) {
             Ok(log) => (true, log),
             Err(log) => (false, log),
         };
@@ -223,7 +286,16 @@ pub fn compress_in_place(path: &Path, settings: &Settings, resource_dir: Option<
             });
         }
         copy_metadata(path, &tmp, &meta);
+        flush_to_disk(&tmp).map_err(|e| err(ErrorKind::Io, format!("Écriture sur le disque impossible : {e}")))?;
+        // Un fichier modifié entre-temps (par une autre app) n'est pas écrasé.
+        if changed_since(path, &meta) {
+            return Err(err(ErrorKind::Io, "Le fichier a été modifié pendant la compression : il n'a pas été remplacé."));
+        }
         fs::rename(&tmp, path).map_err(|e| err(ErrorKind::Io, format!("Remplacement impossible : {e}")))?;
+        // Rend le renommage lui-même durable (au mieux).
+        if let Some(dir) = path.parent() {
+            let _ = flush_to_disk(dir);
+        }
         Ok(Outcome {
             original_size,
             new_size,
@@ -335,6 +407,38 @@ mod tests {
         assert_eq!(&buf[..n.max(0) as usize], value);
         assert_eq!(fs::metadata(&pdf).unwrap().st_birthtime(), created);
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reports_progress_page_by_page() {
+        let (dir, pdf) = sample_pdf("pdfcompress-progress", "pages.pdf");
+        let mut seen: Vec<(u32, u32)> = Vec::new();
+        let mut report = |page: u32, total: u32| seen.push((page, total));
+        compress_in_place_with_progress(&pdf, &Settings::default(), None, Some(&mut report)).unwrap();
+        assert_eq!(seen.first(), Some(&(0, 1)), "{seen:?}");
+        assert_eq!(seen.last(), Some(&(1, 1)), "{seen:?}");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn reads_ghostscript_progress_lines() {
+        let mut p = PageProgress::default();
+        assert_eq!(p.read("Processing pages 3 through 12."), Some((0, 10)));
+        assert_eq!(p.read("Page 3"), Some((1, 10)));
+        assert_eq!(p.read("Page 12"), Some((10, 10)));
+        assert_eq!(p.read("Loading font Helvetica"), None);
+        assert_eq!(p.read("Page de garde"), None);
+    }
+
+    #[test]
+    fn detects_file_changed_during_compression() {
+        let f = std::env::temp_dir().join(format!("pdfcompress-changed-{}.pdf", std::process::id()));
+        fs::write(&f, b"%PDF-1.4 a").unwrap();
+        let before = fs::metadata(&f).unwrap();
+        assert!(!changed_since(&f, &before));
+        fs::write(&f, b"%PDF-1.4 ab").unwrap();
+        assert!(changed_since(&f, &before));
+        fs::remove_file(&f).unwrap();
     }
 
     #[test]

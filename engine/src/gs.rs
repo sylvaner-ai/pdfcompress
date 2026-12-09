@@ -56,20 +56,67 @@ unsafe extern "C" fn no_stdin(_: *mut c_void, _: *mut c_char, _: c_int) -> c_int
     0
 }
 
-/// Accumule les sorties de Ghostscript (utile pour diagnostiquer un échec).
+/// Sorties de Ghostscript : découpées en lignes, pour signaler l'avancement page par page
+/// sans encombrer le journal (utile pour diagnostiquer un échec).
+struct Capture<'a> {
+    log: Vec<u8>,
+    line: Vec<u8>,
+    on_line: Option<&'a mut dyn FnMut(&str) -> bool>,
+}
+
+impl Capture<'_> {
+    const LOG_LIMIT: usize = 64 * 1024;
+
+    fn push_line(&mut self) {
+        let text = String::from_utf8_lossy(&self.line).into_owned();
+        self.line.clear();
+        // Une ligne reconnue (avancement) n'est pas conservée dans le journal.
+        let consumed = self.on_line.as_mut().is_some_and(|f| f(&text));
+        if !consumed && self.log.len() < Self::LOG_LIMIT {
+            self.log.extend_from_slice(text.as_bytes());
+            self.log.push(b'\n');
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            if b == b'\n' {
+                self.push_line();
+            } else if self.line.len() < 4096 {
+                self.line.push(b);
+            }
+        }
+    }
+
+    fn finish(mut self) -> String {
+        if !self.line.is_empty() {
+            self.push_line();
+        }
+        String::from_utf8_lossy(&self.log).into_owned()
+    }
+}
+
 unsafe extern "C" fn capture(handle: *mut c_void, s: *const c_char, len: c_int) -> c_int {
     if !handle.is_null() && !s.is_null() && len > 0 {
-        let buf = &mut *(handle as *mut Vec<u8>);
-        if buf.len() < 64 * 1024 {
-            buf.extend_from_slice(std::slice::from_raw_parts(s as *const u8, len as usize));
-        }
+        let c = &mut *(handle as *mut Capture);
+        c.feed(std::slice::from_raw_parts(s as *const u8, len as usize));
     }
     len
 }
 
 /// Exécute Ghostscript avec ces arguments (sans le nom de programme).
 /// Renvoie les messages produits, en cas de succès comme d'échec.
+#[cfg(test)]
 pub fn run(args: &[String]) -> Result<String, String> {
+    run_with_lines(args, None)
+}
+
+/// Comme `run`, en transmettant chaque ligne produite à `on_line` ; une ligne pour laquelle
+/// `on_line` renvoie vrai est considérée comme traitée et n'apparaît pas dans les messages.
+///
+/// Les appels sont sérialisés (`GS_LOCK`) et chaque instance est détruite après usage :
+/// la mémoire de Ghostscript est rendue après chaque fichier.
+pub fn run_with_lines(args: &[String], on_line: Option<&mut dyn FnMut(&str) -> bool>) -> Result<String, String> {
     let c_args: Vec<CString> = std::iter::once("gs")
         .chain(args.iter().map(String::as_str))
         .map(|a| CString::new(a).map_err(|_| "Argument invalide (caractère nul).".to_string()))
@@ -77,8 +124,12 @@ pub fn run(args: &[String]) -> Result<String, String> {
     let mut argv: Vec<*mut c_char> = c_args.iter().map(|a| a.as_ptr() as *mut c_char).collect();
 
     let _guard = GS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let mut output: Box<Vec<u8>> = Box::default();
-    let handle = &mut *output as *mut Vec<u8> as *mut c_void;
+    let mut output = Box::new(Capture {
+        log: Vec::new(),
+        line: Vec::new(),
+        on_line,
+    });
+    let handle = &mut *output as *mut Capture as *mut c_void;
 
     let code = unsafe {
         let mut instance: *mut c_void = std::ptr::null_mut();
@@ -97,7 +148,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
         code
     };
 
-    let text = String::from_utf8_lossy(&output).into_owned();
+    let text = output.finish();
     if code == 0 || code == GS_ERROR_QUIT {
         Ok(text)
     } else {
