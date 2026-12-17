@@ -15,9 +15,9 @@
 # Homebrew « ghostscript », qui sert de référence pour la comparaison).
 set -euo pipefail
 
-GS_VERSION="10.08.0"
-GS_TAG="gs10080"
-GS_SHA256="94943e3c4adb7115d132b3c28b913672f2e62e6a9d802f7e754e716b1634174a"
+GS_VERSION="10.08.1"
+GS_TAG="gs10081"
+GS_SHA256="907c16d16b29ffcc4932dc92ce11b4e792e1ff69ae492d7a1b4f86c46f7d6eb7"
 
 mkdir -p "$1/lib"
 PREFIX="$(cd "$1" && pwd)"
