@@ -40,10 +40,19 @@ fn err(kind: ErrorKind, message: impl Into<String>) -> Error {
 
 /// Facteur de quantification JPEG (QFactor) correspondant à une qualité de 1 à 100,
 /// selon la même échelle que libjpeg : 50 → 1,0 ; 75 → 0,5 ; 90 → 0,2.
+///
+/// Ghostscript ignore un QFactor égal à 1,0 : il garde alors ses tables par défaut,
+/// proches d'une qualité 75. La qualité 50 donnait donc des images plus lourdes
+/// qu'une qualité 55. On renvoie 1,01 à la place, qui donne bien une qualité ≈ 50.
 fn qfactor(quality: u32) -> f32 {
     let q = quality.clamp(1, 100) as f32;
     let scale = if q < 50.0 { 5000.0 / q } else { 200.0 - 2.0 * q };
-    (scale / 100.0).max(0.05)
+    let qf = (scale / 100.0).max(0.05);
+    if (qf - 1.0).abs() < 0.005 {
+        1.01
+    } else {
+        qf
+    }
 }
 
 /// Dossiers de ressources de la copie de Ghostscript embarquée dans l'application
@@ -85,6 +94,12 @@ fn gs_args(settings: &Settings, input: &Path, output: &Path, resource_dir: Optio
             "-dDownsampleMonoImages=true",
             "-dColorImageDownsampleType=/Bicubic",
             "-dGrayImageDownsampleType=/Bicubic",
+            // Par défaut (/ebook), Ghostscript ne réduit une image que si elle dépasse
+            // 1,5 fois la résolution cible. Le niveau Léger (220 dpi) laissait ainsi
+            // les scans à 300 dpi intacts. Avec 1,0, toute image plus fine est réduite.
+            "-dColorImageDownsampleThreshold=1.0",
+            "-dGrayImageDownsampleThreshold=1.0",
+            "-dMonoImageDownsampleThreshold=1.0",
         ]
         .iter()
         .map(|s| s.to_string()),
@@ -443,9 +458,19 @@ mod tests {
 
     #[test]
     fn qfactor_follows_libjpeg_scale() {
-        assert!((qfactor(50) - 1.0).abs() < 1e-6);
+        // 1,0 exactement est ignoré par Ghostscript : on doit obtenir une valeur voisine.
+        assert!((qfactor(50) - 1.01).abs() < 1e-6);
+        assert!(qfactor(50) > qfactor(55) && qfactor(50) < qfactor(45));
         assert!((qfactor(75) - 0.5).abs() < 1e-6);
         assert!(qfactor(95) < qfactor(70));
+    }
+
+    #[test]
+    fn downsamples_every_image_above_target() {
+        let args = gs_args(&Settings::default(), Path::new("in.pdf"), Path::new("out.pdf"), None);
+        for kind in ["Color", "Gray", "Mono"] {
+            assert!(args.contains(&format!("-d{kind}ImageDownsampleThreshold=1.0")));
+        }
     }
 
     #[test]
