@@ -41,7 +41,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: engine
-      - run: brew install ghostscript dylibbundler xcodegen pkgconf
+      # brew update : les images des runners n'ont pas toutes la même version de Homebrew.
+      # Sans lui, la référence Ghostscript varie d'un runner à l'autre (10.08.0 ou 10.08.1).
+      - run: |
+          brew update --quiet
+          brew install ghostscript dylibbundler xcodegen pkgconf
+          brew upgrade ghostscript || true
       - name: Versions des bibliothèques liées à Ghostscript
         id: gs-deps
         run: echo "hash=$(brew list --versions fontconfig freetype jbig2dec jpeg-turbo libpng little-cms2 openjpeg | shasum | cut -c1-16)" >> "$GITHUB_OUTPUT"
